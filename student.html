@@ -148,6 +148,28 @@
 
         .confirm { background: #fef3c7; text-align: left; }
 
+        /* v1.1: typed report when the phone cannot turn voice into text (iPhone) */
+        .write-box {
+            width: 100%; min-height: 7rem; margin-top: 0.75rem; resize: vertical;
+            font-family: inherit; font-size: 1.1rem; line-height: 1.45;
+            border: 3px solid #000; border-radius: 1rem; padding: 0.75rem 0.9rem;
+        }
+        .write-box[hidden] { display: none; }
+        .mic-btn[hidden], .mic-state[hidden], .transcript[hidden] { display: none; }
+        .link-btn { margin-top: 0.6rem; font-family: inherit; font-weight: 900; font-size: 0.95rem; background: none; border: none; text-decoration: underline; cursor: pointer; color: #1d4ed8; }
+        .link-btn[hidden] { display: none; }
+
+        /* v1.1: the teacher can turn off the Call teacher button */
+        body.no-call .call { display: none !important; }
+
+        /* v1.1: connection lost banner */
+        .offline {
+            position: fixed; top: 0; left: 0; right: 0; z-index: 60;
+            background: #dc2626; color: #fff; font-weight: 900; text-align: center;
+            padding: 0.6rem 1rem; border-bottom: 3px solid #000;
+        }
+        .offline[hidden] { display: none; }
+
         /* ---------- Time's up alert (sent when the teacher's timer ends) ---------- */
         .timeup {
             position: fixed; inset: 0; z-index: 30;
@@ -293,10 +315,12 @@
         <section class="screen" id="s-report" hidden>
             <div class="card">
                 <h1>Report your plan</h1>
-                <p>Press the microphone and tell your teacher about your team's plan.</p>
+                <p id="report-how">Press the microphone and tell your teacher about your team's plan.</p>
                 <button class="mic-btn" id="mic" aria-label="Start recording">🎤</button>
                 <div class="mic-state" id="mic-state">Tap to speak</div>
                 <div class="transcript" id="transcript" aria-live="polite"></div>
+                <textarea class="write-box" id="write-box" maxlength="600" placeholder="Write your team's plan here." aria-label="Write your report" hidden></textarea>
+                <button class="link-btn" id="write-toggle">✍️ Write it instead</button>
             </div>
             <div class="warn" id="no-speech" hidden></div>
             <div class="row" id="send-row">
@@ -350,6 +374,7 @@
         </div>
     </div>
     <div class="toast" id="toast" role="status"></div>
+    <div class="offline" id="offline" role="alert" hidden>No connection. Reconnecting…</div>
     <div class="timeup" id="timeup" role="alertdialog" aria-labelledby="timeup-title" hidden>
         <div class="card">
             <h1 id="timeup-title">⏰ Time's up!</h1>
@@ -575,11 +600,40 @@
             w.appendChild(b);
         }
 
+        // v1.1: phones that cannot turn voice into text (iPhone in the classroom test) write the report instead
+        const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const VOICE_OK = !!Recognition && !IS_IOS;
+        let writing = false;
+        function setWriting(on) {
+            writing = on;
+            if (on && listening && rec) rec.abort();
+            $('write-box').hidden = !on;
+            $('mic').hidden = on;
+            $('mic-state').hidden = on;
+            $('transcript').hidden = on;
+            $('write-toggle').hidden = !VOICE_OK && on;   // no voice on this phone: writing is the only option
+            $('write-toggle').textContent = on ? '🎤 Speak instead' : '✍️ Write it instead';
+            $('redo').textContent = on ? '↺ Clear' : '↺ Record again';
+            $('report-how').textContent = on ? "Write your team's plan for your teacher." : "Press the microphone and tell your teacher about your team's plan.";
+            $('no-speech').hidden = true;
+            if (on) { $('write-box').value = finalText; $('write-box').focus(); }
+            else { finalText = $('write-box').value.trim(); renderTranscript(''); }
+            refreshSend();
+        }
+        function refreshSend() {
+            const text = writing ? $('write-box').value.trim() : finalText.trim();
+            $('send').disabled = listening || !text;
+            $('redo').disabled = listening || !text;
+        }
+        $('write-box').addEventListener('input', () => { finalText = $('write-box').value.trim(); refreshSend(); });
+        $('write-toggle').onclick = () => setWriting(!writing);
+        function resetReport() { finalText = ''; $('write-box').value = ''; renderTranscript(''); setWriting(!VOICE_OK); }
+
         $('mic').onclick = () => {
             if (listening && rec) rec.stop();
             else startListening();
         };
-        $('redo').onclick = () => { finalText = ''; renderTranscript(''); $('mic-state').textContent = 'Tap to speak'; };
+        $('redo').onclick = () => { finalText = ''; $('write-box').value = ''; renderTranscript(''); refreshSend(); $('mic-state').textContent = 'Tap to speak'; };
         $('send').onclick = () => {
             $('send-row').hidden = true;
             $('confirm').hidden = false;
@@ -641,6 +695,8 @@
             if (!live.me) { go('s-join'); return; }
             if (!students[live.me]) { go('s-wait'); return; }   // just joined: the sign-up is on its way
             myName = students[live.me].name;
+            // v1.1: the teacher can turn the Call teacher button off
+            document.body.classList.toggle('no-call', !!(s.settings && s.settings.callsOff));
             // The call stays on until the student cancels it or the teacher marks it as done
             setCall(!!(s.calls && s.calls[live.me]));
             $('who').textContent = myName;
@@ -662,7 +718,7 @@
                         : r.by + " already sent your team's report. Look at the screen.";
                     go('s-sent');
                 } else if (current !== 's-report') {
-                    finalText = ''; renderTranscript('');
+                    resetReport();
                     $('confirm').hidden = true; $('send-row').hidden = false; $('no-speech').hidden = true;
                     go('s-report');
                     toast('Your teacher asked for your plan report');
@@ -763,7 +819,29 @@
             loadFirebase().then(() => {
                 store = makeStore();
                 store.watch(live.path(), s => { live.session = s; render(); });
+                watchConnection();
             });
+        }
+
+        // v1.1: a red banner while the phone is offline; the page catches up by itself when it reconnects
+        function watchConnection() {
+            let wasOff = false;
+            const setOnline = on => {
+                $('offline').hidden = on;
+                if (on && wasOff) toast('Connected again');
+                wasOff = !on;
+            };
+            if (store && store.live && window.firebase) {
+                let first = true;
+                firebase.database().ref('.info/connected').on('value', snap => {
+                    // Firebase reports "offline" for a moment while it starts: ignore that first value
+                    if (first && !snap.val()) { first = false; return; }
+                    first = false;
+                    setOnline(!!snap.val());
+                });
+            }
+            window.addEventListener('offline', () => setOnline(false));
+            window.addEventListener('online', () => setOnline(true));
         }
 
         $('timeup-ok').onclick = () => { $('timeup').hidden = true; };
@@ -795,7 +873,7 @@
             if (current === 's-join') { toast('Write your name and join first'); return; }
             if (current === 's-wait') { showTeam(); return; }
             if (current === 's-team' || (current === 's-aspect' && round < SESSION.aspects.length)) { round++; showAspect(); return; }
-            if (current === 's-aspect') { show('s-report'); toast('Your teacher asked for your plan report'); return; }
+            if (current === 's-aspect') { resetReport(); show('s-report'); toast('Your teacher asked for your plan report'); return; }
             toast('End of the prototype flow');
         };
         $('demo-mate').onclick = () => {
@@ -806,6 +884,7 @@
             $('confirm').hidden = true;
             $('send-row').hidden = false;
             if (!myName) { toast('Write your name and join first'); return; }
+            resetReport();
             show('s-report');
             toast('Your teacher asked for your plan report');
         };

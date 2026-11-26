@@ -224,6 +224,14 @@
             display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-end;
         }
         .calls[hidden] { display: none; }
+        /* v1.1: the teacher can turn the students' Call teacher button on or off */
+        .call-ctl {
+            position: fixed; left: 1rem; bottom: 1rem; z-index: 25;
+            background: #fff; border: 3px solid #000; border-radius: 1rem; box-shadow: 4px 4px 0 #000;
+            padding: 0.35rem 0.8rem;
+        }
+        .call-ctl[hidden] { display: none; }
+        .call-ctl .switch { font-size: 0.95rem; }
         .call-item {
             display: flex; align-items: center; gap: 0.75rem;
             background: #fde047; color: #000;
@@ -846,7 +854,7 @@
                 <span class="step-tag" data-scenario-name></span>
             </div>
             <h2 class="prep-title">Teams, report your plan</h2>
-            <p class="teams-note">Use the microphone on your phone. Speak, don't type!</p>
+            <p class="teams-note">Use the microphone on your phone. If it does not work, write it.</p>
             <div class="report-count" id="report-count"></div>
             <p class="teams-note">Reports appear exactly as the phones transcribe them, without corrections.</p>
             <div class="report-list" id="report-list"></div>
@@ -877,6 +885,14 @@
     <div id="toast" class="toast" role="status"></div>
     <!-- Students who press "Call teacher" on their phone: team number only, oldest first -->
     <div class="calls" id="calls" aria-live="assertive" hidden></div>
+    <!-- v1.1: in the classroom test the button was used for jokes, so the teacher can turn it off -->
+    <div class="call-ctl" id="call-ctl" hidden>
+        <button class="switch" id="call-switch" role="switch" aria-checked="true">
+            <span>✋ Students can call me</span>
+            <span class="track" aria-hidden="true"><span class="knob"></span></span>
+            <span class="state" id="call-state">On</span>
+        </button>
+    </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script>
@@ -964,9 +980,11 @@
         function publish(path, val) { if (sessionCode) store.set(sp(path), val); }
 
         // Calls from the phones: shown on every screen until the teacher marks them as done
+        let callsOn = true;
         function renderCalls(calls) {
             const box = document.getElementById('calls');
             box.innerHTML = '';
+            if (!callsOn) calls = {};
             const list = Object.entries(calls).sort((a, b) => a[1].t - b[1].t);
             list.forEach(([id, c]) => {
                 const item = document.createElement('div');
@@ -1010,6 +1028,7 @@
             const seen = new Set();
             const code0 = sessionCode;
             renderCalls({});
+            publish('settings/callsOff', !callsOn);
             store.watch(sp('students'), students => {
                 if (code0 !== sessionCode || !students) return;
                 Object.entries(students).sort((a, b) => a[1].t - b[1].t).forEach(([id, st]) => {
@@ -1182,6 +1201,7 @@
             if (id === 'rounds') { if (keepRound) renderRound(); else startRounds(); }
             const PHASES = { qr: 'join', teams: 'teams', topics: 'topics', rounds: 'rounds', reports: 'reports', end: 'end' };
             if (PHASES[id]) publish('phase', PHASES[id]);
+            document.getElementById('call-ctl').hidden = !PHASES[id] || id === 'end';
             document.querySelectorAll('[data-scenario-name]').forEach(e =>
                 e.textContent = (state.scenario || '') + (state.level && id !== 'setup' ? ' · ' + state.level : ''));
             window.scrollTo(0, 0);
@@ -1707,6 +1727,15 @@
             document.getElementById('topics-shuffle').hidden = topicMode !== 'shuffle';
         });
         document.getElementById('topics-next').onclick = () => goTo('rounds');
+        // v1.1: Call teacher on/off for the whole class (calls already on screen are cleared when it goes off)
+        document.getElementById('call-switch').onclick = () => {
+            callsOn = !callsOn;
+            document.getElementById('call-switch').setAttribute('aria-checked', String(callsOn));
+            document.getElementById('call-state').textContent = callsOn ? 'On' : 'Off';
+            publish('settings/callsOff', !callsOn);
+            if (!callsOn) { publish('calls', null); renderCalls({}); }
+            showToast(callsOn ? 'Students can call you again' : 'The Call teacher button is off on the phones');
+        };
         document.getElementById('same-switch').onclick = () => {
             sameTopic = !sameTopic;
             document.getElementById('same-switch').setAttribute('aria-checked', String(sameTopic));
